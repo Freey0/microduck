@@ -74,6 +74,8 @@
   button { cursor: pointer; }
   button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 16%, transparent); }
   button:disabled { opacity: .45; cursor: not-allowed; }
+  /* A switch that is on, so "on its own: on" reads at a glance rather than by reading it. */
+  button.on { border-color: var(--in); color: var(--in); }
 
   header { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
   header .grow { flex: 1; }
@@ -279,6 +281,17 @@
       drive and turn. Full deflection is 0.3 m/s and 1.5 rad/s, the same as a gamepad's.
       Intents are resent at 10 Hz while anything is held: the robot stops on its own 500 ms after
       they stop arriving.
+    </p>
+    <div class="row">
+      <!-- The other answer to "who drives": the duck itself. Labelled with the state rather than
+           the action, read back from `robot.mode` every second, so a tag or `robotctl autonomous`
+           switching it is seen here too. -->
+      <button id="autonomous" data-needs-channel>on its own: –</button>
+    </div>
+    <p class="hint">
+      <b>on its own</b> hands the robot to its own brain: it stands up, wanders, naps, chases a
+      laser dot and goes looking for the ball. A gamepad touched takes over; the sticks on this
+      page do not yet, so switch it off before driving from here.
     </p>
   </section>
 
@@ -1432,6 +1445,8 @@ async function poll() {
   try {
     const mode = await call("robot.mode", {}, true);
     $("t-mode").textContent = mode.mode || "–";
+    // Absent while off (`ModeResult::autonomous`), so an answer without it is "off".
+    showAutonomous(mode.autonomous === true);
   } catch { /* logged by `call` */ }
   try {
     const health = await call("robot.health", {}, true);
@@ -1911,6 +1926,23 @@ for (const button of document.querySelectorAll("button[data-call]")) {
 }
 
 $("do").onclick = () => call("robot.do", { skill: $("skill").value }).catch(() => {});
+
+// **The duck on its own.** `robot.autonomous` is a level, not a toggle, so the button sends the
+// opposite of what the robot last said — and until it has said anything (`undefined`: no
+// `robot.mode` answer yet) it asks for on, the one a person pressing it wants.
+let autonomousOn;
+function showAutonomous(on) {
+  autonomousOn = on;
+  $("autonomous").textContent = `on its own: ${on === undefined ? "–" : on ? "on" : "off"}`;
+  $("autonomous").classList.toggle("on", on === true);
+}
+$("autonomous").onclick = async () => {
+  const active = autonomousOn !== true;
+  try {
+    await call("robot.autonomous", { active });
+    showAutonomous(active);
+  } catch { /* logged by `call` */ }
+};
 
 // `wheee` is the held ride: `hold: true` keeps it going and the hold decays on its own if the trues
 // stop arriving, so a page that is closed mid-ride does not leave the robot going "wheee" forever.
