@@ -282,6 +282,17 @@ dir = "$REPO/robotd/emotions"
 # has one and they must not share.
 [theremin]
 socket = "$STATE/DUCK-tof.sock"
+
+# Its own camera's detectors. On a board both are /run/mediad/media.sock and need no saying; here
+# that path does not exist, and mediad serves media.laser and media.ball on its frame socket, so
+# without these laser tracking and soccer never saw anything: the mode switched on and the head
+# had no dot or ball to follow. A duck with no camera has no such socket, as a board with no
+# mediad has none, and robotd already says so.
+[laser]
+socket = "$STATE/DUCK-frame.sock"
+
+[soccer]
+socket = "$STATE/DUCK-frame.sock"
 TOML
 
     # **A voice each, and it is not decoration.** `robotctl chorale` refuses without one — but more
@@ -294,6 +305,7 @@ TOML
     while [ "$i" -lt "$DUCKS" ]; do
         name="$(duck_name "$i")"
         sed -e "s|/sounds/DUCK|/sounds/$name|" -e "s|/DUCK-tof.sock|/$name-tof.sock|" \
+            -e "s|/DUCK-frame.sock|/$name-frame.sock|g" \
             "$STATE/robotd.toml" > "$STATE/robotd-$name.toml"
         if [ ! -d "$STATE/sounds/$name" ]; then
             say "rendering $name a voice"
