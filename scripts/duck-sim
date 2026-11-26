@@ -172,6 +172,10 @@ down() {
     stop_one body "body_server --port $PORT"
     i=0
     while [ "$i" -lt 16 ]; do
+        # The clients first: an autod or mapd whose robotd has gone exits by itself, and stopping it
+        # afterwards finds a pid that is no longer it.
+        stop_one "$(duck_name "$i")-auto" "$STATE/$(duck_name "$i")/autod"
+        stop_one "$(duck_name "$i")-map" "$STATE/$(duck_name "$i")-map.sock"
         stop_one "$(duck_name "$i")" "$STATE/$(duck_name "$i").sock"
         stop_one "$(duck_name "$i")-tof" "$STATE/$(duck_name "$i")-tof.sock"
         stop_one "$(duck_name "$i")-media" "$STATE/mediad-$(duck_name "$i").toml"
@@ -201,7 +205,7 @@ down() {
 # enable". cargo returns in a moment when nothing changed, which is the only case the guard saved.
 build_daemons() {
     say "building the daemons from $(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
-    (cd "$REPO" && cargo build --quiet -p robotd -p robotctl -p tof -p sounds -p configd -p updater)
+    (cd "$REPO" && cargo build --quiet -p robotd -p robotctl -p tof -p sounds -p configd -p updater -p autod -p mapd)
 }
 
 # **A checkout has no policies.** They live on the Hub and reach a robot through
@@ -437,6 +441,34 @@ TOML
     ln -sf "$STATE/$(duck_name 0).sock" "$SOCK"
     ln -sf "$STATE/$(duck_name 0).log" "$STATE/robotd.log"
     wait_for_socket || die "robotd did not come up. $STATE/$(duck_name 0).log has why."
+
+    # **The duck on its own, and its map.** `robotctl autonomous on` only flips a switch in
+    # `robotd`; what acts on it is `autod`, and without one the switch is accepted and nothing
+    # moves. Both run on every duck as they do on a robot, where their units are always enabled
+    # and idle until the switch goes on (`docs/design/autonomous.md` §1): `autod` asks `robot.mode`
+    # once a second and `mapd` answers `map.status`, and neither streams anything until then.
+    # `--state-dir` and `--map` because their defaults are under /var/lib, which a laptop does not
+    # have and which ducks must not share — `autod` keeps whether it stood this robotd up there, and
+    # the novelty grid; `mapd` the map.
+    say "starting mapd and autod"
+    i=0
+    while [ "$i" -lt "$DUCKS" ]; do
+        name="$(duck_name "$i")"
+        mkdir -p "$STATE/$name/autod" "$STATE/$name/mapd"
+        DUCK_RUNTIME_DIR="$STATE" $SETSID nohup "$REPO/target/debug/mapd" \
+            --config "$STATE/robotd-$name.toml" --socket "$STATE/$name-map.sock" \
+            --robot-socket "$STATE/$name.sock" --tof-socket "$STATE/$name-tof.sock" \
+            --map "$STATE/$name/mapd/map" \
+            > "$STATE/$name-map.log" 2>&1 &
+        echo $! > "$STATE/$name-map.pid"
+        DUCK_RUNTIME_DIR="$STATE" $SETSID nohup "$REPO/target/debug/autod" \
+            --socket "$STATE/$name.sock" --tof-socket "$STATE/$name-tof.sock" \
+            --map-socket "$STATE/$name-map.sock" --config "$STATE/robotd-$name.toml" \
+            --state-dir "$STATE/$name/autod" \
+            > "$STATE/$name-auto.log" 2>&1 &
+        echo $! > "$STATE/$name-auto.pid"
+        i=$((i + 1))
+    done
 
     # A `mediad` for every duck with an eye. On the host rather than in a container even in
     # container mode: `webrtcsink` here is a local build at /opt/gst-plugins-rs, and a Debian
