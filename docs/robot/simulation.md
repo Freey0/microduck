@@ -37,6 +37,10 @@ encoder are absent, not modelled; a bug in one of those is only visible on a rob
   merged formula carrying `webrtcsink`, srtp and x264. The second is the ICE agent `webrtcbin`
   needs, and the first does not depend on it — without it the duck comes up and streams to nothing,
   failing only when a browser asks for the video. `scripts/duck-sim` checks for both.
+- For its voice on macOS: nothing for a quack, which `afplay` plays. The wheee, the theremin and
+  singing also need `ffplay` (`brew install ffmpeg`). The `gstreamer` formula above already pulls it
+  in. On Linux it is `aplay` (`alsa-utils`). Either way `scripts/duck-sim` names what is missing.
+  [`design/simulation.md`](../design/simulation.md) §10 has why.
 - For the container form only: `sudo`, `systemd-nspawn` (package `systemd-container`) and
   `mmdebstrap`. The script says which one is missing and prints the line to install it.
 

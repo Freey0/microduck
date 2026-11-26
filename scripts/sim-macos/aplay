@@ -1,0 +1,48 @@
+#!/bin/sh
+# `aplay` for a simulated duck on macOS. `scripts/duck-sim` puts this directory first on robotd's
+# PATH there, and nowhere else: a robot has ALSA's own `aplay`, and so does a Linux host.
+#
+# robotd plays every sound by spawning `aplay` (robotd/src/sound.rs), and macOS has no ALSA. The
+# simulator's rule is that the daemon a robot runs is the daemon it runs here, unchanged — so the
+# sound card is the harness's to provide, the way the PulseAudio bridge is in the container form
+# and `duck-ether` is the radio. robotd cannot tell.
+#
+# Two shapes reach it, and they need different players:
+#
+#   * a wav file — a quack, a chirp, an emotion's sound. macOS's own `afplay` plays it.
+#   * raw S16_LE PCM on stdin (`-t raw`) — the wheee ride, the theremin, a chorale part, all
+#     written live. `afplay` reads only files, so this is `ffplay`, from Homebrew's `ffmpeg`
+#     (which `brew install gstreamer` for the camera already pulls in). Without it this exits
+#     non-zero at once, robotd sees a dead pipe, and that voice is silent; `duck-sim` says so
+#     when it starts rather than here.
+#
+# `exec` either way, so the process robotd holds *is* the player: killing it — which is how a new
+# sound cuts off the one before — stops the sound, rather than orphaning a player under a shell.
+#
+# ALSA's own options (`-q`, `-D <device>`, `-f`, `--buffer-time=…`) have no meaning here and are
+# taken and dropped. Only S16_LE is ever sent, so `-f` is not read.
+
+raw=0
+rate=48000
+channels=1
+file=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -t) [ "$2" = raw ] && raw=1; shift 2 ;;
+        -r) rate="$2"; shift 2 ;;
+        -c) channels="$2"; shift 2 ;;
+        -D|-f) shift 2 ;;
+        -*) shift ;;
+        *) file="$1"; shift ;;
+    esac
+done
+
+if [ "$raw" = 1 ] || [ -z "$file" ]; then
+    [ "$channels" = 1 ] && layout=mono || layout=stereo
+    # No probing and no input buffer: this is an instrument, and robotd stays only ~30 ms ahead
+    # of playback on purpose (`SYNTH_LEAD_S`). ffplay's defaults would add a second of its own.
+    exec ffplay -nodisp -autoexit -loglevel quiet \
+        -probesize 32 -analyzeduration 0 -fflags nobuffer \
+        -f s16le -ar "$rate" -ch_layout "$layout" -i pipe:0
+fi
+exec afplay "$file"
