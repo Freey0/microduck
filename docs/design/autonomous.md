@@ -112,15 +112,21 @@ two cooperating clients and one fact `robotd` reports.
   no touch, it sends one zero twist and goes silent again. A pad that disconnects while it is not
   engaged does not sit the robot down: it was not the one driving. With autonomy off, `padd` is
   unchanged. `pad_map::engage` is the rule. `netpadd` does not take part: a UDP pad is a program
-  somebody is running on purpose, and it drives as it always has.
+  somebody is running on purpose, and it drives as it always has — the brain stands aside for it
+  as for any other driver (below).
 - **`robotd` says whose twist it is.** Clients name themselves in `hello {client}`, and
   `robot.state.move.source` carries the name of the client whose `robot.move` filled the twist
   slot (v60).
-- **`autod` yields while the pad is driving:** `move.source == "padd"` and the twist is not stale
-  (`limited_by` has no `deadman`). While it yields it sends nothing at all, so the pad also gets
-  the head, mouth and sounds to itself. Its brain is reset on resume, but its memories (energy,
-  the novelty grid, how bored it is of the ball) are kept. It takes back over 1 s after the pad's
-  twist goes stale. A pad that disables the policy (Start) leaves it disabled, per §2. A ball
+- **`autod` yields while anybody else is driving:** a live twist (`limited_by` has no `deadman`)
+  whose `move.source` is not `autod`. That is the pad, but also the console's sticks, whose twist
+  carries no name — `mediad`'s `hello` reaches `updaterd`, not `robotd` — and any script's
+  `robot.move`. Not `robotd` itself: while its laser tracking or soccer has the legs (`walk` in
+  their state), the twist is live and unnamed too, and is the brain's own wanting (§4). While it yields it sends nothing at all, so the driver also gets the head, mouth
+  and sounds to itself. Its brain is reset on resume, but its memories (energy, the novelty grid,
+  how bored it is of the ball) are kept. It takes back over 1 s after the pad's twist goes stale,
+  since an engaged pad heartbeats through a pause and goes stale only when it lets go; any other
+  driver sends only while a stick is held, so the brain waits `pad_idle_s` after its last live
+  twist, the same pause a pad is given. A pad that disables the policy (Start) leaves it disabled, per §2. A ball
   game the brain had started is switched off when the pad takes over: it would otherwise take
   the legs back the moment the stick is centred.
 - **A ball game somebody else started is theirs.** Autonomous soccer switched on by anyone but
