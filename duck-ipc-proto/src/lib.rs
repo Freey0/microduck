@@ -3720,7 +3720,10 @@ pub struct PoliciesResult {
     pub enabled: bool,
     /// One entry per slot this build has, including the empty ones.
     pub slots: Vec<PolicySlot>,
-    /// The one-shot skills this robot has, in priority order — the names `robot.do` answers to.
+    /// The one-shot skills this robot has — every name `robot.do` answers to, in the order it
+    /// tries them: `ground_pick` and `sit_toggle` when their policies are loaded, then the
+    /// configured table in priority order, then the emotions. The same list as
+    /// [`SubscribeResult::skills`].
     ///
     /// **A client cannot offer a "bow" button without knowing the robot has a bow.** Which skills
     /// exist is config now, so there is no list to compile in; the other place it is published is
@@ -4242,10 +4245,11 @@ pub struct SubscribeResult {
     pub sitstand: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ground_pick: Option<String>,
-    /// The configurable one-shot skills this robot has, in priority order, and the names
-    /// `robot.do` answers to. A list rather than a field per skill, because which skills a robot
-    /// has is now config: a client learns them here instead of assuming five. The emotions in
-    /// `[emotions] dir` come last.
+    /// Every name `robot.do` answers to, the same list as [`PoliciesResult::skills`]:
+    /// `ground_pick` and `sit_toggle` when their policies are loaded, the configured one-shots in
+    /// priority order, and the emotions in `[emotions] dir` last. A list rather than a field per
+    /// skill, because which skills a robot has is config: a client learns them here instead of
+    /// assuming five.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
 }
