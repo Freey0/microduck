@@ -751,10 +751,16 @@ wait_for_socket() {
 # **And says how far it went**, from the simulator's own trunk position rather than odometry, which is
 # the daemon's estimate and the thing a twin is there to check. `drive` used to report only that it
 # had sent the intents, and "still upright after walking" was a duck that had never taken a step.
+#
+# **0.4 m/s by default, what a pad's full stick asks.** The velstand in sets v9 and v10 (the v7
+# network) has a dead band: below about 0.2 m/s it reads the command as "stand" and does not take a
+# step — 0.15 moved 1 cm, 0.2 moved 78 cm, 0.4 moved 145 cm. The old default of 0.15 was chosen
+# against the v8 velstand, which walks there, and against v10 it reported a healthy twin as one
+# that cannot walk.
 drive() {
     [ -S "$SOCK" ] || die "no duck. \`scripts/duck-sim\` first."
-    say "walking for 8 s at vx ${1:-0.15} m/s, vyaw ${2:-0.0} rad/s"
-    python3 - "$SOCK" "$PORT" "${1:-0.15}" "${2:-0.0}" <<'PY'
+    say "walking for 8 s at vx ${1:-0.4} m/s, vyaw ${2:-0.0} rad/s"
+    python3 - "$SOCK" "$PORT" "${1:-0.4}" "${2:-0.0}" <<'PY'
 import json, math, socket, sys, time
 sock, port, vx, vyaw = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
 body = socket.create_connection(("127.0.0.1", port)).makefile("rw")
