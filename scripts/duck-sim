@@ -172,6 +172,10 @@ down() {
     stop_one body "body_server --port $PORT"
     i=0
     while [ "$i" -lt 16 ]; do
+        # The clients first: an autod or mapd whose robotd has gone exits by itself, and stopping it
+        # afterwards finds a pid that is no longer it.
+        stop_one "$(duck_name "$i")-auto" "$STATE/$(duck_name "$i")/autod"
+        stop_one "$(duck_name "$i")-map" "$STATE/$(duck_name "$i")-map.sock"
         stop_one "$(duck_name "$i")" "$STATE/$(duck_name "$i").sock"
         stop_one "$(duck_name "$i")-tof" "$STATE/$(duck_name "$i")-tof.sock"
         stop_one "$(duck_name "$i")-media" "$STATE/mediad-$(duck_name "$i").toml"
@@ -201,7 +205,7 @@ down() {
 # enable". cargo returns in a moment when nothing changed, which is the only case the guard saved.
 build_daemons() {
     say "building the daemons from $(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
-    (cd "$REPO" && cargo build --quiet -p robotd -p robotctl -p tof -p sounds -p configd -p updater)
+    (cd "$REPO" && cargo build --quiet -p robotd -p robotctl -p tof -p sounds -p configd -p updater -p autod -p mapd)
 }
 
 # **A checkout has no policies.** They live on the Hub and reach a robot through
@@ -302,6 +306,17 @@ dir = "$REPO/robotd/emotions"
 # has one and they must not share.
 [theremin]
 socket = "$STATE/DUCK-tof.sock"
+
+# Its own camera's detectors. On a board both are /run/mediad/media.sock and need no saying; here
+# that path does not exist, and mediad serves media.laser and media.ball on its frame socket, so
+# without these laser tracking and soccer never saw anything: the mode switched on and the head
+# had no dot or ball to follow. A duck with no camera has no such socket, as a board with no
+# mediad has none, and robotd already says so.
+[laser]
+socket = "$STATE/DUCK-frame.sock"
+
+[soccer]
+socket = "$STATE/DUCK-frame.sock"
 TOML
 
     # **A voice each, and it is not decoration.** `robotctl chorale` refuses without one — but more
@@ -314,6 +329,7 @@ TOML
     while [ "$i" -lt "$DUCKS" ]; do
         name="$(duck_name "$i")"
         sed -e "s|/sounds/DUCK|/sounds/$name|" -e "s|/DUCK-tof.sock|/$name-tof.sock|" \
+            -e "s|/DUCK-frame.sock|/$name-frame.sock|g" \
             "$STATE/robotd.toml" > "$STATE/robotd-$name.toml"
         if [ ! -d "$STATE/sounds/$name" ]; then
             say "rendering $name a voice"
@@ -445,6 +461,34 @@ TOML
     ln -sf "$STATE/$(duck_name 0).sock" "$SOCK"
     ln -sf "$STATE/$(duck_name 0).log" "$STATE/robotd.log"
     wait_for_socket || die "robotd did not come up. $STATE/$(duck_name 0).log has why."
+
+    # **The duck on its own, and its map.** `robotctl autonomous on` only flips a switch in
+    # `robotd`; what acts on it is `autod`, and without one the switch is accepted and nothing
+    # moves. Both run on every duck as they do on a robot, where their units are always enabled
+    # and idle until the switch goes on (`docs/design/autonomous.md` §1): `autod` asks `robot.mode`
+    # once a second and `mapd` answers `map.status`, and neither streams anything until then.
+    # `--state-dir` and `--map` because their defaults are under /var/lib, which a laptop does not
+    # have and which ducks must not share — `autod` keeps whether it stood this robotd up there, and
+    # the novelty grid; `mapd` the map.
+    say "starting mapd and autod"
+    i=0
+    while [ "$i" -lt "$DUCKS" ]; do
+        name="$(duck_name "$i")"
+        mkdir -p "$STATE/$name/autod" "$STATE/$name/mapd"
+        DUCK_RUNTIME_DIR="$STATE" $SETSID nohup "$REPO/target/debug/mapd" \
+            --config "$STATE/robotd-$name.toml" --socket "$STATE/$name-map.sock" \
+            --robot-socket "$STATE/$name.sock" --tof-socket "$STATE/$name-tof.sock" \
+            --map "$STATE/$name/mapd/map" \
+            > "$STATE/$name-map.log" 2>&1 &
+        echo $! > "$STATE/$name-map.pid"
+        DUCK_RUNTIME_DIR="$STATE" $SETSID nohup "$REPO/target/debug/autod" \
+            --socket "$STATE/$name.sock" --tof-socket "$STATE/$name-tof.sock" \
+            --map-socket "$STATE/$name-map.sock" --config "$STATE/robotd-$name.toml" \
+            --state-dir "$STATE/$name/autod" \
+            > "$STATE/$name-auto.log" 2>&1 &
+        echo $! > "$STATE/$name-auto.pid"
+        i=$((i + 1))
+    done
 
     # A `mediad` for every duck with an eye. On the host rather than in a container even in
     # container mode: `webrtcsink` here is a local build at /opt/gst-plugins-rs, and a Debian
@@ -759,10 +803,16 @@ wait_for_socket() {
 # **And says how far it went**, from the simulator's own trunk position rather than odometry, which is
 # the daemon's estimate and the thing a twin is there to check. `drive` used to report only that it
 # had sent the intents, and "still upright after walking" was a duck that had never taken a step.
+#
+# **0.4 m/s by default, what a pad's full stick asks.** The velstand in sets v9 and v10 (the v7
+# network) has a dead band: below about 0.2 m/s it reads the command as "stand" and does not take a
+# step — 0.15 moved 1 cm, 0.2 moved 78 cm, 0.4 moved 145 cm. The old default of 0.15 was chosen
+# against the v8 velstand, which walks there, and against v10 it reported a healthy twin as one
+# that cannot walk.
 drive() {
     [ -S "$SOCK" ] || die "no duck. \`scripts/duck-sim\` first."
-    say "walking for 8 s at vx ${1:-0.15} m/s, vyaw ${2:-0.0} rad/s"
-    python3 - "$SOCK" "$PORT" "${1:-0.15}" "${2:-0.0}" <<'PY'
+    say "walking for 8 s at vx ${1:-0.4} m/s, vyaw ${2:-0.0} rad/s"
+    python3 - "$SOCK" "$PORT" "${1:-0.4}" "${2:-0.0}" <<'PY'
 import json, math, socket, sys, time
 sock, port, vx, vyaw = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
 body = socket.create_connection(("127.0.0.1", port)).makefile("rw")
