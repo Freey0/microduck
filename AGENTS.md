@@ -4,6 +4,17 @@
 is the short list of things that are easy to get backwards, and where the answer lives when they
 are not here.
 
+## Comments and docs: what is true now, and nothing the code already says
+
+- A comment states only what holds **now** and cannot be read from the code: an invariant, a
+  non-obvious constraint, a trap.
+- No history — "was built when", "used to", "no longer", "now does". History goes in the commit
+  message and the PR.
+- Do not restate values the code holds (defaults, ports, paths, parameter tables). Generate them
+  from the code, or leave them out.
+- Precedence: code > tests > comments and docs. Much of the existing prose is stale; before
+  relying on a claim in a comment or a doc, check it against the code.
+
 ## Docs own mechanisms; one page each
 
 `docs/README.md` assigns every mechanism to one design doc. When a fact belongs to a page listed
