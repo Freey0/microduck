@@ -186,6 +186,9 @@ pub struct Sound {
     played: u64,
     /// Bank missing is logged once, not per press.
     warned_missing: bool,
+    /// `aplay` failing to start is logged once at `warn`, then at `debug`: a robot that cannot
+    /// play has to say so where somebody will see it, but not on every press of a button.
+    warned_player: bool,
     /// The live parameters of whatever the writer thread is rendering — a theremin's pitch, or a
     /// chorale's score position.
     live: Option<Arc<Live>>,
@@ -208,6 +211,7 @@ impl Sound {
             ride: Ride::Off,
             played: 0,
             warned_missing: false,
+            warned_player: false,
             live: None,
             singing: None,
             personality: None,
@@ -311,9 +315,7 @@ impl Sound {
             }
             return;
         };
-        // Which file, not only which tag: the bank holds several of each, picked at random.
-        tracing::info!(tag, wav = %wav.display(), "playing");
-        self.spawn(&wav, blocking);
+        self.spawn(&wav, blocking, Some(tag));
     }
 
     /// Play the bank's `nth` `tag` wav by name (counting from 0, wrapping round a short bank),
@@ -335,7 +337,7 @@ impl Sound {
             return;
         }
         self.stop_child();
-        self.spawn(wav, false);
+        self.spawn(wav, false, None);
     }
 
     /// Cut a one-shot short: an emotion's sound when the emotion is. Never a ride, a theremin or
@@ -346,7 +348,10 @@ impl Sound {
         }
     }
 
-    fn spawn(&mut self, wav: &Path, blocking: bool) {
+    /// Start `aplay` on one wav. A bank sound names its `tag`, and is logged as playing only once
+    /// `aplay` has actually started — a "playing" line in front of a player that never ran is
+    /// how a silent robot looked healthy in its own log.
+    fn spawn(&mut self, wav: &Path, blocking: bool, tag: Option<&str>) {
         let child = Command::new("aplay")
             .args(["-q", "-D", &self.device])
             .arg(wav)
@@ -354,14 +359,38 @@ impl Sound {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
-        if child.is_ok() {
-            self.played += 1;
-        }
         match child {
-            Ok(mut c) if blocking => wait_bounded(&mut c, BLOCKING_PLAY_MAX),
-            Ok(c) => self.child = Some(c),
-            Err(e) => tracing::debug!(error = %e, wav = %wav.display(), "aplay failed"),
+            Ok(mut c) => {
+                self.played += 1;
+                if let Some(tag) = tag {
+                    // Which file, not only which tag: the bank holds several of each, picked at
+                    // random.
+                    tracing::info!(tag, wav = %wav.display(), "playing");
+                }
+                if blocking {
+                    wait_bounded(&mut c, BLOCKING_PLAY_MAX);
+                } else {
+                    self.child = Some(c);
+                }
+            }
+            Err(e) => self.player_failed(&e, "a sound"),
         }
+    }
+
+    /// `aplay` would not start: missing, or not executable. Skipped either way — a robot with no
+    /// voice walks on — but said once at `warn`, because the alternative is a robot that is
+    /// silent with nothing in its log at the default level to say why.
+    fn player_failed(&mut self, error: &std::io::Error, what: &str) {
+        if self.warned_player {
+            tracing::debug!(error = %error, what, "aplay failed");
+            return;
+        }
+        self.warned_player = true;
+        tracing::warn!(
+            error = %error,
+            what,
+            "cannot start `aplay` — sounds are skipped until it can be"
+        );
     }
 
     /// Sounds that have started playing since this process began.
@@ -411,9 +440,12 @@ impl Sound {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
-        let Ok(mut child) = child else {
-            tracing::debug!("aplay failed; no theremin");
-            return false;
+        let mut child = match child {
+            Ok(child) => child,
+            Err(e) => {
+                self.player_failed(&e, "the theremin");
+                return false;
+            }
         };
         let Some(mut stdin) = child.stdin.take() else {
             return false;
@@ -650,9 +682,12 @@ impl Sound {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
-        let Ok(mut child) = child else {
-            tracing::debug!("aplay failed; no synthesized voice");
-            return None;
+        let mut child = match child {
+            Ok(child) => child,
+            Err(e) => {
+                self.player_failed(&e, "a synthesized voice");
+                return None;
+            }
         };
         let stdin = child.stdin.take()?;
         self.child = Some(child);
@@ -809,9 +844,12 @@ impl Sound {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
-        let Ok(mut child) = child else {
-            tracing::debug!("aplay failed; no wheee");
-            return;
+        let mut child = match child {
+            Ok(child) => child,
+            Err(e) => {
+                self.player_failed(&e, "the wheee");
+                return;
+            }
         };
         let Some(mut stdin) = child.stdin.take() else {
             return;
