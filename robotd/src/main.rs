@@ -5963,8 +5963,8 @@ fn load_policy_request(
 /// **`policies.skills` is not that list**, and the difference is a real trap: `ground_pick` and
 /// `sit_toggle` are driven by their own arm of the cascade rather than being config entries, so
 /// they are absent from it while being perfectly good things to ask for. A caller validating a
-/// skill name against `skills` alone rejects two of the five the pad ships bound to — which is
-/// exactly what `pad.bindings` did until a test caught it.
+/// skill name against `skills` alone rejects two of the five the pad ships bound to.
+/// `pad.bindings`, `robot.policies` and `robot.subscribe` all answer with this list.
 ///
 /// Both are conditional on the policy behind them being loaded, because a robot whose `sitstand`
 /// slot is switched off genuinely cannot sit.
@@ -6324,7 +6324,9 @@ fn dispatch(
                     .to_owned(),
                 enabled: state.policy_enabled,
                 slots: state.policy_slots.load().as_ref().clone(),
-                skills: state.policies.load().skills.clone(),
+                // Every name `robot.do` answers to, as the field promises — not the config table,
+                // which leaves out the two the daemon drives and the emotions (`do_names`).
+                skills: do_names(&state.policies.load(), &state.emotions),
                 // The same flag `robot.do` refuses on, so a client can wait for it rather than
                 // be told no and guess whether asking again would help.
                 homed: Some(state.homed.load(Ordering::Relaxed)),
@@ -6464,14 +6466,10 @@ fn dispatch(
                     stand: policies.stand.clone(),
                     sitstand: policies.sitstand.clone(),
                     ground_pick: policies.ground_pick.clone(),
-                    // The emotions too: this list is the names `robot.do` answers to, and it is
-                    // what `robotctl pad bind` checks a name against.
-                    skills: policies
-                        .skills
-                        .iter()
-                        .cloned()
-                        .chain(state.emotions.names().map(str::to_owned))
-                        .collect(),
+                    // Every name `robot.do` answers to — the two the daemon drives, the table and
+                    // the emotions. It is what `robotctl pad bind` checks a name against, so a
+                    // list without `sit_toggle` refused the binding the pad ships with.
+                    skills: do_names(&policies, &state.emotions),
                     unavailable: state.policy_error.load_full().map_or_else(
                         || {
                             policies.walk.is_none().then(|| {
@@ -7034,6 +7032,50 @@ mod tests {
             &emotion::Library::default(),
         );
         assert_eq!(without, ["roulade"]);
+    }
+
+    /// **The lists a client reads are the list `robot.do` answers to.**
+    ///
+    /// `robot.policies` and `robot.subscribe` both say their `skills` are the names `robot.do`
+    /// answers to, and both used to publish the config table instead, which leaves out
+    /// `sit_toggle` and `ground_pick`. The console's menu was filled from the first and offered
+    /// three of a robot's five, and `robotctl pad bind` checked against the second and refused
+    /// `sit_toggle`, which is the pad's own default for A.
+    #[test]
+    fn the_skills_a_client_reads_are_every_name_robot_do_answers_to() {
+        let s = RobotState::new(
+            &Params::default(),
+            std::path::Path::new("/test/robotd.toml"),
+            false,
+            false,
+        );
+        let intents = Intents::new();
+        let expected = do_names(&s.policies.load(), &s.emotions);
+        assert!(
+            expected.contains(&"sit_toggle".to_owned())
+                && expected.contains(&"ground_pick".to_owned()),
+            "the default config has both daemon-driven skills: {expected:?}"
+        );
+
+        let policies: proto::PoliciesResult = dispatch(
+            &s,
+            &intents,
+            proto::Id::Number(1),
+            &proto::Call::RobotPolicies,
+        )
+        .result_as()
+        .unwrap();
+        assert_eq!(policies.skills, expected, "robot.policies");
+
+        let ack: proto::SubscribeResult = dispatch(
+            &s,
+            &intents,
+            proto::Id::Number(2),
+            &proto::Call::RobotSubscribe(proto::SubscribeParams { hz: Some(1) }),
+        )
+        .result_as()
+        .unwrap();
+        assert_eq!(ack.skills, expected, "robot.subscribe");
     }
 
     /// **An unknown skill is refused with the list, before anything is written.**
@@ -10381,9 +10423,9 @@ mod tests {
 
     /// **The index a client's skill name resolves to must be the index the loop runs.**
     ///
-    /// Three lists are derived from the resolved skills — the names `robot.policies` publishes,
+    /// Three lists are derived from the resolved skills — the names [`PolicyNames`] carries,
     /// the paths handed to `Policy`, and the definitions the controller reads for durations —
-    /// and a client's request is routed by *position* in the first. If they ever disagreed in
+    /// and a client's request is routed by *position* in the first (`queue_skill`). If they ever disagreed in
     /// length or order, asking for one skill would run another, which is the kind of wrong that
     /// looks like a bad policy rather than a bad index.
     ///
