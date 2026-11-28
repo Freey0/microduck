@@ -62,16 +62,24 @@ DUCKS="${DUCK_SIM_DUCKS:-1}"
 # model without it, it does not take a step: 0.15 m/s asked, nothing moved. Same floor, same foot
 # contacts, the robot `robot_groundcontact_backlash.xml`. The other built-in scenes, the apartment
 # among them, carry the robot without backlash, so a duck walks in them only once they gain it.
-SCENE="${DUCK_SIM_SCENE:-backlash}"
-
 # Drive mode: `walk` (legs) or `roller` (wheels). Roller loads roller.onnx and the crouch from the
 # start; switching a standing duck over live tips it, because the swap goes through the home pose.
+#
+# **A roller duck is put on its wheels, upright, and held while robotd brings it up.** On wheels no
+# pose holds without the policy, and torque on is followed by robotd's two-second open-loop ramp to
+# home with no policy driving: unheld, it is on its side inside a second, from SIT, STAND or HOME.
+# `--steady` is the hand a real one gets. Its scene is `rollers`, the robot with wheels, which has
+# no backlash variant — roller.onnx was trained without it.
 MODE="${DUCK_SIM_MODE:-walk}"
 case "$MODE" in
-    walk)   WALK_POLICY=velstand.onnx; PICK_POLICY=alpha_ground_pick.onnx ;;
-    roller) WALK_POLICY=roller.onnx;   PICK_POLICY=roller_crouch.onnx ;;
+    walk)   WALK_POLICY=velstand.onnx; PICK_POLICY=alpha_ground_pick.onnx
+            DEFAULT_SCENE=backlash; DEFAULT_KEYFRAME=SIT; STEADY_S="" ;;
+    roller) WALK_POLICY=roller.onnx;   PICK_POLICY=roller_crouch.onnx
+            DEFAULT_SCENE=rollers;  DEFAULT_KEYFRAME=HOME; STEADY_S=3 ;;
     *)      printf 'error: DUCK_SIM_MODE is walk or roller, not %s\n' "$MODE" >&2; exit 1 ;;
 esac
+
+SCENE="${DUCK_SIM_SCENE:-$DEFAULT_SCENE}"
 
 # Which ducks have an eye. `a`, `a,c`, or `all`; empty for none, which is the default because a
 # rendered frame costs 12 ms against 0.3 ms to step four ducks' physics — one camera is a third of a
@@ -751,14 +759,15 @@ start_body() {
     # line that would mean something if the simulator really were falling behind. 30 costs about a
     # third of a core per camera, which is the trade `DUCK_SIM_CAMERAS` already exists to let you
     # decline.
-    cam_args=""
+    body_args=""
+    [ -n "$STEADY_S" ] && body_args="--steady $STEADY_S"
     if [ -n "$CAMERAS" ]; then
-        cam_args="--cameras $CAMERAS --frame-port $FRAME_PORT --camera-fps 30"
+        body_args="$body_args --cameras $CAMERAS --frame-port $FRAME_PORT --camera-fps 30"
     fi
     # shellcheck disable=SC2086
     $SETSID nohup "$PY_BIN" -m mjlab_microduck.sim.body_server \
-        --port "$PORT" --ducks "$DUCKS" --keyframe "${DUCK_SIM_KEYFRAME:-SIT}" $HEADLESS $scene_arg \
-        $cam_args \
+        --port "$PORT" --ducks "$DUCKS" --keyframe "${DUCK_SIM_KEYFRAME:-$DEFAULT_KEYFRAME}" $HEADLESS $scene_arg \
+        $body_args \
         > "$STATE/body.log" 2>&1 &
     echo $! > "$STATE/body.pid"
     if ! wait_for_port; then
@@ -768,6 +777,15 @@ start_body() {
         # rather than ignoring it. The process is started in the background with its output
         # redirected, so what that looks like from here is a port that never opens: the real reason
         # is one line in `body.log` that nobody has opened yet.
+        if grep -q 'unrecognized arguments: --steady' "$STATE/body.log" 2>/dev/null; then
+            die "$(cat <<WHY
+this microduck_rl cannot hold a roller duck up: its body server does not know --steady.
+
+It is in sim/body_server.py; update the checkout to one that has it.
+Without it a duck on wheels falls during robotd's ramp to home, before roller.onnx has it.
+WHY
+)"
+        fi
         if grep -q 'unrecognized arguments: --cameras' "$STATE/body.log" 2>/dev/null; then
             die "$(cat <<WHY
 this microduck_rl has no camera: its body server does not know --cameras.
@@ -819,10 +837,16 @@ wait_for_socket() {
 # step — 0.15 moved 1 cm, 0.2 moved 78 cm, 0.4 moved 145 cm. The old default of 0.15 was chosen
 # against the v8 velstand, which walks there, and against v10 it reported a healthy twin as one
 # that cannot walk.
+#
+# **0.6 on wheels**, the roller's full stick (`[pad_roller]`). roller.onnx barely pushes at 0.4 — 56
+# cm in 8 s, against 282 at 0.6. The mode is read from the params `up` wrote, because `drive` is a
+# separate invocation that need not carry `DUCK_SIM_MODE`.
 drive() {
     [ -S "$SOCK" ] || die "no duck. \`scripts/duck-sim\` first."
-    say "walking for 8 s at vx ${1:-0.4} m/s, vyaw ${2:-0.0} rad/s"
-    python3 - "$SOCK" "$PORT" "${1:-0.4}" "${2:-0.0}" <<'PY'
+    full=0.4
+    grep -q '^mode = "roller"' "$STATE/robotd.toml" 2>/dev/null && full=0.6
+    say "driving for 8 s at vx ${1:-$full} m/s, vyaw ${2:-0.0} rad/s"
+    python3 - "$SOCK" "$PORT" "${1:-$full}" "${2:-0.0}" <<'PY'
 import json, math, socket, sys, time
 sock, port, vx, vyaw = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
 body = socket.create_connection(("127.0.0.1", port)).makefile("rw")
@@ -1139,7 +1163,7 @@ CONF
         say "booting $name (body on port $(duck_port "$i"))"
         # An empty AUDIO_BIND must pass no argument at all, so the word split is the point — the
         # same shape as the four other deliberately unquoted lists here: `$mediad_features`, two
-        # calls' `$args`, and the body server's `$HEADLESS $scene_arg $cam_args`.
+        # calls' `$args`, and the body server's `$HEADLESS $scene_arg $body_args`.
         # shellcheck disable=SC2086
         sudo systemd-run --collect --unit="$name" --quiet \
             systemd-nspawn -D "$upper/merged" --machine="$name" --boot \
