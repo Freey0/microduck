@@ -62,9 +62,47 @@ struct Args {
     hz: u32,
 }
 
+/// What this process calls itself in `hello`, and so the `move.source` of the brain's own twist.
+const CLIENT: &str = "autod";
+
 /// The pad's twist must have been gone this long before the brain takes back over: a pad that is
 /// still being driven heartbeats every 100 ms, and this rides over a radio hiccup.
 const PAD_GRACE: Duration = Duration::from_secs(1);
+
+/// Who is driving, if it is not the brain: whether a client's twist other than the brain's own is
+/// live, and if so how long after it goes stale the brain waits before taking back over.
+///
+/// **Anybody's live twist but the brain's own.** The pad names itself `padd`; the console's sticks
+/// arrive through `mediad`, whose `hello` reaches `updaterd` rather than `robotd`, so its twist has
+/// no name at all — and a script's `robot.move` is the same. Yielding only to `padd` left the
+/// console's sticks and the brain overwriting each other, a robot that jerked between two drivers.
+///
+/// **How long depends on whether the driver says when it is done.** An engaged pad heartbeats a
+/// zero twist for `[autonomous] pad_idle_s` after its last touch, so it stays live through a pause
+/// and goes stale only once it lets go: [`PAD_GRACE`] after that is enough. Anything else sends
+/// only while a stick is held, so it is stale half a second after every release, and taking over
+/// then would walk the duck off the moment a person paused. It gets `pad_idle_s` after its last
+/// live twist instead — the same pause a pad is given.
+///
+/// **Not `robotd` itself.** While its laser tracking or soccer has the legs, the twist is live and
+/// unnamed and `source` still names whoever drove before — the brain's own wanting of the dot or
+/// the ball, which it stands aside for by other means. Counting that as a driver had the brain
+/// standing aside for a chase it started, for as long as the dot stayed in view.
+fn other_driver(
+    source: Option<&str>,
+    deadman: bool,
+    robotd_drives: bool,
+    idle: Duration,
+) -> Option<Duration> {
+    if deadman || robotd_drives || source == Some(CLIENT) {
+        return None;
+    }
+    Some(if source == Some("padd") {
+        PAD_GRACE
+    } else {
+        idle
+    })
+}
 
 /// The duck's own sounds come back through its microphone. A noise or a voice heard within this
 /// long after the brain asked for a sound is its own, and is dropped — it must never answer itself.
@@ -157,6 +195,9 @@ struct Latest {
     fallen: bool,
     source: Option<String>,
     deadman: bool,
+    /// `robotd`'s laser tracking or soccer has the legs this tick. Its twist fills `requested`
+    /// with no deadman and leaves `source` naming whoever drove last.
+    robotd_drives: bool,
     hearing: Option<proto::HearingState>,
     /// `robotd`'s autonomy switch: whether this process should be doing anything at all.
     autonomous: bool,
@@ -184,7 +225,7 @@ fn run(args: &Args, params: &robotd_params::Params) -> std::io::Result<()> {
 
     let hello = proto::Call::Hello(proto::HelloParams {
         api_version: proto::API_VERSION,
-        client: Some("autod".to_owned()),
+        client: Some(CLIENT.to_owned()),
     });
     let api = request(&mut commands, &mut next_id, &hello)?
         .and_then(|r| r.result_as::<proto::HelloResult>().ok())
@@ -347,6 +388,8 @@ fn subscribe(
                 fallen: state.safety.fallen,
                 source: state.movement.source,
                 deadman: state.movement.limited_by.iter().any(|l| l == "deadman"),
+                robotd_drives: state.laser.as_ref().is_some_and(|l| l.walk)
+                    || state.soccer.as_ref().is_some_and(|s| s.walk),
                 hearing: state.hearing,
                 autonomous: state.autonomous,
                 laser: brain::Laser {
@@ -752,8 +795,9 @@ fn drive(
     let mut brain = brain::Brain::new(params.pad_drive.vx_max, params.pad_drive.vyaw_max, seed);
     let period = Duration::from_secs_f64(1.0 / f64::from(args.hz));
     let mut last_tick = Instant::now();
-    // The pad: when its twist was last live, and whether the brain is standing aside for it.
-    let mut pad_at: Option<Instant> = None;
+    // Whoever else is driving: until when the brain stands aside for them, and whether it is.
+    let idle = Duration::from_secs_f64(params.autonomous.pad_idle_s);
+    let mut driven_until: Option<Instant> = None;
     let mut yielded = false;
     // What the microphone had counted, and until when what it hears is the duck itself.
     let mut heard_before: Option<proto::HearingState> = None;
@@ -873,21 +917,28 @@ fn drive(
             was_on = Some(state.autonomous);
         }
 
-        // The pad is driving: say nothing at all, so it has the head, mouth and voice too.
-        let pad_live = state.source.as_deref() == Some("padd") && !state.deadman;
-        if pad_live {
-            pad_at = Some(tick);
+        // Somebody else is driving: say nothing at all, so they have the head, mouth and voice too.
+        if let Some(grace) = other_driver(
+            state.source.as_deref(),
+            state.deadman,
+            state.robotd_drives,
+            idle,
+        ) {
+            driven_until = Some(tick + grace);
         }
-        if pad_at.is_some_and(|at| tick.duration_since(at) < PAD_GRACE) {
+        if driven_until.is_some_and(|until| tick < until) {
             if !yielded {
-                tracing::warn!("the pad is driving — standing aside");
+                tracing::warn!(
+                    driver = state.source.as_deref().unwrap_or("an unnamed client"),
+                    "somebody else is driving — standing aside"
+                );
                 yielded = true;
-                // Whatever the get-up was, the pad's person has the robot now.
+                // Whatever the get-up was, the driving person has the robot now.
                 recovery = Recovery::Idle;
                 wheee_on = false;
                 posing = false;
                 // A game the brain started would take the legs back the moment the stick is
-                // centred: the pad's person did not ask for it.
+                // centred: the driving person did not ask for it.
                 if soccer_mine {
                     switch(commands, next_id, soccer_switch(false))?;
                     soccer_mine = false;
@@ -897,7 +948,7 @@ fn drive(
             continue;
         }
         if yielded {
-            tracing::warn!("the pad let go — the duck takes back over");
+            tracing::warn!("the driver let go — the duck takes back over");
             yielded = false;
             brain.reset();
         }
@@ -1212,6 +1263,28 @@ fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Who the brain stands aside for, and for how long: the pad briefly after it goes stale, any
+    /// other live twist — the console's, unnamed — for the pad's idle pause, and never itself, a
+    /// stale twist, or `robotd`'s own laser or soccer.
+    #[test]
+    fn the_brain_yields_to_any_live_driver_but_itself() {
+        let idle = Duration::from_secs(30);
+        assert_eq!(
+            other_driver(Some("padd"), false, false, idle),
+            Some(PAD_GRACE)
+        );
+        assert_eq!(other_driver(None, false, false, idle), Some(idle));
+        assert_eq!(
+            other_driver(Some("netpadd"), false, false, idle),
+            Some(idle)
+        );
+        assert_eq!(other_driver(Some(CLIENT), false, false, idle), None);
+        assert_eq!(other_driver(Some("padd"), true, false, idle), None);
+        assert_eq!(other_driver(None, true, false, idle), None);
+        // The laser or the ball walking the robot: live, unnamed, and not somebody else.
+        assert_eq!(other_driver(None, false, true, idle), None);
+    }
 
     /// The marker is per boot and per `robotd`: the same pair is remembered; a new boot, or a
     /// `robotd` restarted since (an update), stands up again; and a machine that cannot say which
