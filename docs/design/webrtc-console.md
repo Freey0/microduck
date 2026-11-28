@@ -313,7 +313,7 @@ around what a person came to do:
 |---|---|
 | **header** | robot name, release, API version — from `hello` and `system.info`, sent automatically when the channel opens, not clicked |
 | **video** | plus link quality from `getStats()`: bitrate, fps, loss, RTT. Today a stream that degrades is a picture that looks worse and a log that says nothing |
-| **drive** | keys and an on-screen stick → `robot.move` at a fixed rate; drag on the video → `robot.look` |
+| **drive** | the gamepad's two sticks and D-pad modes — walk, head only, walk + look, body + head — with `[pad_axes]`' bindings → `robot.move`, `robot.head`, `robot.pose`; the keys are the left stick and IJKL the right; space or a held button → `robot.mouth`; drag on the video → `robot.look` |
 | **posture** | `robot.enable`, `init`, `relax`, `stop`, `shutdown` — confirm on the last two |
 | **do / sound** | the `Do` and `Sound` enums as menus |
 | **telemetry** | `robot.subscribe` at 2 Hz into a live panel: mode, health |

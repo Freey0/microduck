@@ -185,8 +185,10 @@
   .pads { display: flex; gap: 1rem; align-items: flex-end; flex-wrap: wrap; }
   .pad { position: relative; background: var(--fill); border: 1px solid var(--line);
          border-radius: 8px; touch-action: none; }
-  #pad-move { width: 150px; height: 150px; }
-  #pad-turn { width: 150px; height: 44px; }
+  #pad-left, #pad-right { width: 150px; height: 150px; }
+  /* The mode switch: the gamepad's D-pad. */
+  .modes { margin-bottom: .6rem; }
+  .modes kbd { font: 11px ui-monospace, monospace; opacity: .6; margin-right: .3rem; }
   .knob { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; left: 50%;
           top: 50%; border-radius: 50%; background: currentColor; opacity: .5;
           pointer-events: none; }
@@ -265,20 +267,39 @@
 
   <section id="s-drive">
     <h2>drive</h2>
+    <!-- The gamepad's D-pad: what the two sticks do. `data-mode` is the name the script uses. -->
+    <div class="row modes">
+      <button data-needs-channel data-mode="walk"><kbd>1</kbd>walk</button>
+      <button data-needs-channel data-mode="head"><kbd>2</kbd>head only</button>
+      <button data-needs-channel data-mode="look"><kbd>3</kbd>walk + look</button>
+      <button data-needs-channel data-mode="body"><kbd>4</kbd>body + head</button>
+    </div>
     <div class="pads">
       <div>
-        <div class="pad-label">forward · strafe</div>
-        <div class="pad" id="pad-move"><div class="knob" id="knob-move"></div></div>
+        <div class="pad-label" id="label-left">forward · strafe</div>
+        <div class="pad" id="pad-left"><div class="knob" id="knob-left"></div></div>
       </div>
       <div>
-        <div class="pad-label">turn</div>
-        <div class="pad" id="pad-turn"><div class="knob" id="knob-turn"></div></div>
+        <div class="pad-label" id="label-right">turn</div>
+        <div class="pad" id="pad-right"><div class="knob" id="knob-right"></div></div>
+      </div>
+      <div>
+        <button id="beak" data-needs-channel>open beak</button>
       </div>
     </div>
     <p class="hint">
       <b class="gate-hint">Connect to a robot to drive it.</b>
-      <b>W</b>/<b>S</b> forward and back, <b>A</b>/<b>D</b> strafe, <b>Q</b>/<b>E</b> turn — arrows
-      drive and turn. Full deflection is 0.3 m/s and 1.5 rad/s, the same as a gamepad's.
+      The two pads are the gamepad's sticks and <b>1</b>–<b>4</b> its D-pad, with the same
+      mapping in each mode. The keys are the left stick — in <b>walk</b> and <b>walk + look</b>
+      exactly as always: <b>W</b>/<b>S</b> forward and back, <b>A</b>/<b>D</b> strafe,
+      <b>Q</b>/<b>E</b> turn, arrows drive and turn. <b>I</b>/<b>J</b>/<b>K</b>/<b>L</b> are the
+      right stick. Hold <b>space</b> (or <b>open beak</b>) to open the mouth.
+    </p>
+    <p class="hint">
+      A pad springs back when you let go, and so does what it moved. A key held on the head or the
+      body moves it steadily and leaves it where it got to. Leaving <b>body + head</b> puts the
+      body back to its own stance; going back to <b>walk</b> centres the head.
+      Full deflection is 0.3 m/s and 1.5 rad/s, the same as a gamepad's.
       Intents are resent at 10 Hz while anything is held: the robot stops on its own 500 ms after
       they stop arriving.
     </p>
@@ -1582,36 +1603,79 @@ setInterval(async () => {
   $("connect").onclick();
 }, 250);
 
-// ── driving ────────────────────────────────────────────────────────────────────
+// ── driving: two sticks and the D-pad ────────────────────────────────────────
 //
-// One twist, written by the keys and by both pads, resent at a fixed rate while it is non-zero and
+// The gamepad's modes, with `[pad_axes]`' shipped bindings and signs: a stick reads up and right
+// as positive, as gilrs normalises a pad. The mode picks what each stick commands; the keys are
+// the left stick and IJKL the right one.
+//
+// The twist is written by the keys and the pads, resent at a fixed rate while it is non-zero and
 // once more when it returns to zero. The robot's deadman stops it if the sending stops — that is
 // what makes a dropped link safe — but an explicit zero stops it now rather than in half a second.
+//
+// Head and body are levels the robot holds, not intents it times out, so they are sent every tick
+// while a mode poses them — as `padd` does — and put back explicitly on the way out of the mode.
+
+// `[pad_head]` and `[pad_body]`'s defaults. The head travel is generous because it feeds the
+// policy's observation and the network decides how far the head goes; nothing on the robot clamps
+// a body pose, so its spans are the pad's exactly.
+const HEAD = { max: 2.5, expo: 0.6, speed: 10 };
+const BODY = { zMin: -0.025, zMax: 0.010, rollMax: 0.2618 };
+// How fast a held key moves a stick that holds its place, in full deflections per second.
+const KEY_STICK_RATE = 0.5;
+
+const MODES = {
+  walk: { left: "forward · strafe", right: "turn" },
+  head: { left: "head pitch · yaw", right: "neck · head roll" },
+  look: { left: "forward · turn", right: "head pitch · yaw" },
+  body: { left: "height · lean", right: "head pitch · yaw" },
+};
+const posesHead = (m) => m !== "walk";
+let mode = "walk";
+
+// Where each on-screen pad is, while a pointer holds it.
+const pads = { left: { x: 0, y: 0, held: false }, right: { x: 0, y: 0, held: false } };
+// The sticks the keys hold for head and body axes: they stay where the keys left them.
+const keyStick = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
+const stick = (side) => (pads[side].held ? pads[side] : keyStick[side]);
 
 const twist = { vx: 0, vy: 0, vyaw: 0 };
 const keys = new Set();
 let sending = false;
+const held = (...names) => names.some((name) => keys.has(name));
+const keyAxis = (positive, negative) => (held(...positive) ? 1 : 0) - (held(...negative) ? 1 : 0);
 
 function keyTwist() {
-  const held = (...names) => names.some((name) => keys.has(name));
-  const axis = (positive, negative) => (held(...positive) ? 1 : 0) - (held(...negative) ? 1 : 0);
   return {
-    vx: axis(["w", "arrowup"], ["s", "arrowdown"]) * MAX_LINEAR,
-    vy: axis(["a"], ["d"]) * MAX_LINEAR,
-    vyaw: axis(["q", "arrowleft"], ["e", "arrowright"]) * MAX_ANGULAR,
+    vx: keyAxis(["w", "arrowup"], ["s", "arrowdown"]) * MAX_LINEAR,
+    vy: keyAxis(["a"], ["d"]) * MAX_LINEAR,
+    vyaw: keyAxis(["q", "arrowleft"], ["e", "arrowright"]) * MAX_ANGULAR,
   };
 }
 
-const padTwist = { vx: 0, vy: 0, vyaw: 0 };
+function twistNow() {
+  // Head only and body + head hold the body still, as the pad does: a robot that keeps walking
+  // because you started moving its head is a bad surprise.
+  if (mode === "head" || mode === "body") return { vx: 0, vy: 0, vyaw: 0 };
+  const k = keyTwist();
+  const { left, right } = pads;
+  if (mode === "walk") {
+    return {
+      vx: left.held ? left.y * MAX_LINEAR : k.vx,
+      vy: left.held ? -left.x * MAX_LINEAR : k.vy,
+      vyaw: right.held ? -right.x * MAX_ANGULAR : k.vyaw,
+    };
+  }
+  // Walk + look: the left pad walks and turns, with no strafe, because the right one has the head.
+  return {
+    vx: left.held ? left.y * MAX_LINEAR : k.vx,
+    vy: left.held ? 0 : k.vy,
+    vyaw: left.held ? -left.x * MAX_ANGULAR : k.vyaw,
+  };
+}
 
 function refreshTwist() {
-  const fromKeys = keyTwist();
-  // The pads win where they are held, because a pad at rest is 0 and adding the two would make a
-  // key held while a pad is pushed produce a velocity neither asked for.
-  twist.vx = padTwist.vx || fromKeys.vx;
-  twist.vy = padTwist.vy || fromKeys.vy;
-  twist.vyaw = padTwist.vyaw || fromKeys.vyaw;
-
+  Object.assign(twist, twistNow());
   const moving = twist.vx || twist.vy || twist.vyaw;
   if (moving) { sending = true; return; }
   if (sending) { sending = false; tell("robot.move", { vx: 0, vy: 0, vyaw: 0 }); }
@@ -1621,32 +1685,142 @@ setInterval(() => {
   if (sending) tell("robot.move", { vx: twist.vx, vy: twist.vy, vyaw: twist.vyaw });
 }, 1000 / INTENT_HZ);
 
+function headTarget() {
+  const shaped = (x) => ((1 - HEAD.expo) * x + HEAD.expo * x ** 3) * HEAD.max;
+  if (mode === "head") {
+    const left = stick("left"), right = stick("right");
+    return {
+      neck_pitch: shaped(right.y),
+      head_pitch: shaped(-left.y),
+      head_yaw: shaped(-left.x),
+      head_roll: shaped(right.x),
+    };
+  }
+  const right = stick("right");
+  return { neck_pitch: 0, head_pitch: shaped(-right.y), head_yaw: shaped(-right.x), head_roll: 0 };
+}
+
+function bodyTarget() {
+  const left = stick("left");
+  const z = left.y >= 0 ? left.y * BODY.zMax : -left.y * BODY.zMin;
+  return { z, roll: left.x * BODY.rollMax, pitch: 0, active: true };
+}
+
+// What was last sent as the head, so a pad snapped to the stop glides there at `HEAD.speed`
+// rather than jumping — `[pad_head] max_speed`'s job on the pad.
+const ZERO_HEAD = { neck_pitch: 0, head_pitch: 0, head_yaw: 0, head_roll: 0 };
+let sentHead = { ...ZERO_HEAD };
+// Off while a drag on the picture has the head, so the next tick does not undo the gaze; back on
+// as soon as a stick or key that poses the head is touched.
+let headOwned = true;
+
+const clampUnit = (v) => Math.max(-1, Math.min(1, v));
+
+setInterval(() => {
+  if (!open()) return;
+  const dt = 1 / INTENT_HZ;
+  // Held keys move the sticks that hold their place: the left one in the modes where it is head or
+  // body, the right one in every mode where it is the head.
+  const nudge = (side, x, y) => {
+    if (!x && !y) return;
+    keyStick[side].x = clampUnit(keyStick[side].x + x * KEY_STICK_RATE * dt);
+    keyStick[side].y = clampUnit(keyStick[side].y + y * KEY_STICK_RATE * dt);
+    headOwned = true;
+  };
+  if (mode === "head" || mode === "body") {
+    nudge("left", keyAxis(["d", "arrowright"], ["a", "arrowleft"]), keyAxis(["w", "arrowup"], ["s", "arrowdown"]));
+  }
+  if (posesHead(mode)) nudge("right", keyAxis(["l"], ["j"]), keyAxis(["i"], ["k"]));
+
+  if (posesHead(mode) && headOwned && !looking) {
+    const target = headTarget();
+    const step = HEAD.speed * dt;
+    for (const joint of Object.keys(ZERO_HEAD)) {
+      const delta = target[joint] - sentHead[joint];
+      sentHead[joint] += Math.max(-step, Math.min(step, delta));
+    }
+    tell("robot.head", sentHead);
+  }
+  if (mode === "body") tell("robot.pose", bodyTarget());
+}, 1000 / INTENT_HZ);
+
+// Leaving a mode puts back what it moved, because nothing else will — the pad's own rule. The
+// head's pitch and yaw carry over between modes that pose it, from whichever stick held them.
+function setMode(next) {
+  if (next === mode) return;
+  if (mode === "body") tell("robot.pose", { z: 0, roll: 0, pitch: 0, active: false });
+  const aim = mode === "head" ? { ...keyStick.left } : { ...keyStick.right };
+  keyStick.left = { x: 0, y: 0 };
+  keyStick.right = { x: 0, y: 0 };
+  if (posesHead(mode) && !posesHead(next)) {
+    sentHead = { ...ZERO_HEAD };
+    tell("robot.head", sentHead);
+  } else if (posesHead(next)) {
+    keyStick[next === "head" ? "left" : "right"] = aim;
+  }
+  mode = next;
+  headOwned = true;
+  for (const b of document.querySelectorAll("button[data-mode]")) {
+    b.classList.toggle("on", b.dataset.mode === mode);
+  }
+  $("label-left").textContent = MODES[mode].left;
+  $("label-right").textContent = MODES[mode].right;
+  refreshTwist();
+}
+for (const b of document.querySelectorAll("button[data-mode]")) b.onclick = () => setMode(b.dataset.mode);
+document.querySelector('button[data-mode="walk"]').classList.add("on");
+
+// The mouth is the trigger: open while held. Sent on change only — the robot holds the mouth
+// where it was put, and a resting "closed" resent would shut a beak something else had opened.
+let mouthOpen = false;
+function setMouth(open_) {
+  if (open_ === mouthOpen) return;
+  mouthOpen = open_;
+  tell("robot.mouth", { open: open_ ? 1 : 0 });
+}
+$("beak").addEventListener("pointerdown", () => setMouth(true));
+for (const end of ["pointerup", "pointercancel", "pointerleave"]) {
+  $("beak").addEventListener(end, () => setMouth(false));
+}
+
+const STICK_KEYS = ["w", "a", "s", "d", "q", "e", "arrowup", "arrowdown", "arrowleft", "arrowright",
+  "i", "j", "k", "l"];
+const MODE_KEYS = { 1: "walk", 2: "head", 3: "look", 4: "body" };
+
 addEventListener("keydown", (event) => {
   // Keys are the robot's while nothing text-shaped has focus — the raw box in the drawer is a
   // text field, and typing `robot.mode` into it should not walk the robot across the room. The
   // optional call is for a keydown whose target is the document itself, which has no `matches`.
   if (event.target?.matches?.("input, textarea, select")) return;
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
   const key = event.key.toLowerCase();
-  if (!["w", "a", "s", "d", "q", "e", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(key)) return;
+  const isMode = key in MODE_KEYS;
+  if (!STICK_KEYS.includes(key) && !isMode && key !== " ") return;
   event.preventDefault();
   if (!open()) { log("bad", "!! no control channel — connect to a robot first"); return; }
+  if (isMode) { setMode(MODE_KEYS[key]); return; }
+  if (key === " ") { setMouth(true); return; }
   keys.add(key);
   refreshTwist();
 });
-addEventListener("keyup", (event) => { keys.delete(event.key.toLowerCase()); refreshTwist(); });
+addEventListener("keyup", (event) => {
+  const key = event.key.toLowerCase();
+  if (key === " ") setMouth(false);
+  keys.delete(key);
+  refreshTwist();
+});
 // A key held while the page loses focus would otherwise stay held for as long as the tab is away.
-addEventListener("blur", () => { keys.clear(); refreshTwist(); });
+addEventListener("blur", () => { keys.clear(); refreshTwist(); setMouth(false); });
 
 // A pad is a pointer inside a box: the fraction of the way from the centre to each edge, clamped,
 // with the knob drawn where the finger is so a stick that is not centred is visible rather than
-// inferred from the robot moving.
+// inferred from the robot moving. Reported up-positive, as a gamepad's stick reads.
 function wirePad(pad, knob, onMove) {
-  const clamp = (v) => Math.max(-1, Math.min(1, v));
   const read = (event) => {
     const box = pad.getBoundingClientRect();
     return {
-      x: clamp((2 * (event.clientX - box.left)) / box.width - 1),
-      y: clamp((2 * (event.clientY - box.top)) / box.height - 1),
+      x: clampUnit((2 * (event.clientX - box.left)) / box.width - 1),
+      y: clampUnit((2 * (event.clientY - box.top)) / box.height - 1),
     };
   };
   const draw = (x, y) => {
@@ -1659,30 +1833,25 @@ function wirePad(pad, knob, onMove) {
     if (!open()) { log("bad", "!! no control channel — connect to a robot first"); return; }
     pad.setPointerCapture(event.pointerId);
     const at = read(event);
-    draw(at.x, at.y); onMove(at);
+    draw(at.x, at.y); onMove({ x: at.x, y: -at.y, held: true });
   });
   pad.addEventListener("pointermove", (event) => {
     if (!pad.hasPointerCapture(event.pointerId)) return;
     const at = read(event);
-    draw(at.x, at.y); onMove(at);
+    draw(at.x, at.y); onMove({ x: at.x, y: -at.y, held: true });
   });
-  const release = () => { draw(0, 0); onMove({ x: 0, y: 0 }); };
+  const release = () => { draw(0, 0); onMove({ x: 0, y: 0, held: false }); };
   pad.addEventListener("pointerup", release);
   pad.addEventListener("pointercancel", release);
 }
 
-wirePad($("pad-move"), $("knob-move"), (at) => {
-  // Up is forward, and `vy` is positive to the left — the trunk frame the protocol fixes, stated
-  // once in `duck-ipc-proto` so no consumer has to rediscover it.
-  padTwist.vx = -at.y * MAX_LINEAR;
-  padTwist.vy = -at.x * MAX_LINEAR;
-  refreshTwist();
-});
-
-wirePad($("pad-turn"), $("knob-turn"), (at) => {
-  padTwist.vyaw = -at.x * MAX_ANGULAR;
-  refreshTwist();
-});
+for (const side of ["left", "right"]) {
+  wirePad($(`pad-${side}`), $(`knob-${side}`), (at) => {
+    Object.assign(pads[side], at);
+    if (posesHead(mode) && (side === "right" || mode !== "look")) headOwned = true;
+    refreshTwist();
+  });
+}
 
 // ── looking ────────────────────────────────────────────────────────────────────
 //
@@ -1698,6 +1867,7 @@ let lookAt = null;
 video.addEventListener("pointerdown", (event) => {
   video.setPointerCapture(event.pointerId);
   looking = true;
+  headOwned = false;
   aim(event);
 });
 video.addEventListener("pointermove", (event) => { if (looking) aim(event); });
