@@ -64,6 +64,15 @@ DUCKS="${DUCK_SIM_DUCKS:-1}"
 # among them, carry the robot without backlash, so a duck walks in them only once they gain it.
 SCENE="${DUCK_SIM_SCENE:-backlash}"
 
+# Drive mode: `walk` (legs) or `roller` (wheels). Roller loads roller.onnx and the crouch from the
+# start; switching a standing duck over live tips it, because the swap goes through the home pose.
+MODE="${DUCK_SIM_MODE:-walk}"
+case "$MODE" in
+    walk)   WALK_POLICY=velstand.onnx; PICK_POLICY=alpha_ground_pick.onnx ;;
+    roller) WALK_POLICY=roller.onnx;   PICK_POLICY=roller_crouch.onnx ;;
+    *)      printf 'error: DUCK_SIM_MODE is walk or roller, not %s\n' "$MODE" >&2; exit 1 ;;
+esac
+
 # Which ducks have an eye. `a`, `a,c`, or `all`; empty for none, which is the default because a
 # rendered frame costs 12 ms against 0.3 ms to step four ducks' physics — one camera is a third of a
 # core and four is most of one. Each duck with a camera also gets a `mediad`, and its console is at
@@ -272,13 +281,14 @@ up() {
     cat > "$STATE/robotd.toml" <<TOML
 [policy]
 enabled = true
+mode = "$MODE"
 # A robot's own defaults (deploy/robotd.toml): velstand walks and stands, and there is no separate
 # standing network. alpha_walking with alpha_stand is the pre-v5 pair, and it does not walk in
 # MuJoCo at all — commanded 0.15 m/s, it stands, in this simulator's own inference script too.
-walk = "$POLICIES/velstand.onnx"
+walk = "$POLICIES/$WALK_POLICY"
 stand = "none"
 sitstand = "$POLICIES/alpha_sitstand.onnx"
-ground_pick = "$POLICIES/alpha_ground_pick.onnx"
+ground_pick = "$POLICIES/$PICK_POLICY"
 kick_left = "$POLICIES/ball_kick_left.onnx"
 kick_right = "$POLICIES/ball_kick_right.onnx"
 roulade = "$POLICIES/roulade.onnx"
