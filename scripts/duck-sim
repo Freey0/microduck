@@ -228,6 +228,25 @@ policies() {
         die "no velstand.onnx in $STATE/policies. It needs the network once, or your own set (v5 or later) in $REPO/policies."
 }
 
+# **Something for robotd to play its voice through.** It spawns `aplay` for every sound, which a
+# robot and a Linux host have and macOS does not. On macOS `scripts/sim-macos/aplay` stands in, put
+# first on robotd's PATH and nobody else's; it plays a wav with `afplay`, which every Mac has, and
+# the live voices — the wheee, the theremin, a chorale — with `ffplay`, which it may not.
+#
+# Neither absence stops anything. A duck with no player is a duck that is silent, the same as a
+# robot with no codec, and robotd says so in its log. But a silent duck is indistinguishable from a
+# broken one from the outside, so the line that would fix it is printed here, once, at the start.
+voice_player() {
+    ROBOTD_PATH="$PATH"
+    if [ "$(uname -s)" = Darwin ]; then
+        ROBOTD_PATH="$REPO/scripts/sim-macos:$PATH"
+        command -v ffplay >/dev/null 2>&1 || say "no ffplay — quacks will sound, but the wheee, the \
+theremin and singing will be silent. For those: brew install ffmpeg"
+    elif ! command -v aplay >/dev/null 2>&1; then
+        say "no aplay — the duck will be silent. For its voice: sudo apt install alsa-utils"
+    fi
+}
+
 up() {
     [ -d "$RL" ] || die "no simulator at $RL. It is the microduck_rl repo — set DUCK_SIM_RL."
     [ -x "$RL/.venv/bin/python" ] || die "$RL has no .venv. Run \`uv sync\` there first."
@@ -242,6 +261,7 @@ up() {
 
     build_daemons
     policies
+    voice_player
 
     # Every policy named explicitly: `RELEASE_DIR` is /opt/robot/daemon/current, which exists on a
     # robot and not here, and `PolicyParams::resolved` uses a named path verbatim when it has one.
@@ -413,7 +433,7 @@ TOML
         # Its own identity, or every duck on this laptop has the same one — and a chorale id is
         # how a duck recognises its own beacon reflected back, so identical ducks drop each
         # other's beacons and never hear anybody. A container gets this from its own machine-id.
-        DUCK_IDENTITY="$name" \
+        DUCK_IDENTITY="$name" PATH="$ROBOTD_PATH" \
         DUCK_RUNTIME_DIR="$STATE" ORT_DYLIB_PATH="$ORT" RUST_LOG="${RUST_LOG:-info}" \
             $SETSID nohup "$REPO/target/debug/robotd" --sim "127.0.0.1:$(duck_port "$i")" \
             --params "$STATE/robotd-$name.toml" --socket "$STATE/$name.sock" \

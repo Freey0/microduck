@@ -317,6 +317,14 @@ a `systemctl stop`: a duck you cannot quit is not much of a duck.
 `machinectl shell duck-a` is the way in, `duckctl open duck-a` the way to watch, and
 `scripts/dev-push.sh microduck@duck-a` the way to install a build.
 
+**The sound card is the harness's, like the radio.** `robotd` plays every sound by spawning ALSA's
+`aplay`, and that stays true here. In a container the host's PulseAudio is bound in, so several ducks
+are audible at once. On a Linux host in the plain form, the host's own `aplay` plays them. macOS has
+no ALSA, so `scripts/sim-macos/aplay` takes its name on `robotd`'s PATH. It plays a wav through
+`afplay` and the live voices (the wheee, the theremin, a chorale part) through Homebrew's `ffplay`.
+Whatever is missing is named when the duck starts, as the line that installs it. A duck that cannot
+play anything is silent, not broken, and `robotd` says so once at `warn`.
+
 Two limits that follow from the physics rather than the plumbing. **Ducks do not hot-join** — MuJoCo
 compiles its model, so changing the count restarts the simulator, which is why `RemoteIo` reconnects.
 And **camera rendering is the scaling wall**, not the bipeds: N offscreen renders at 30 fps cost far
