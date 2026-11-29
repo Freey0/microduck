@@ -68,7 +68,9 @@ DUCKS="${DUCK_SIM_DUCKS:-1}"
 # **A roller duck is put on its wheels, upright, and held while robotd brings it up.** On wheels no
 # pose holds without the policy, and torque on is followed by robotd's two-second open-loop ramp to
 # home with no policy driving: unheld, it is on its side inside a second, from SIT, STAND or HOME.
-# `--steady` is the hand a real one gets. Its scene is `rollers`, the robot with wheels, which has
+# `--steady` holds it, a **stopgap**: no roller stand-up policy exists, and a real duck on
+# wheels has to get up on its own (`Mjlab-RollerStandUp-Flat-MicroDuck` in microduck_rl is the
+# replacement). Its scene is `rollers`, the robot with wheels, which has
 # no backlash variant — roller.onnx was trained without it.
 MODE="${DUCK_SIM_MODE:-walk}"
 case "$MODE" in
