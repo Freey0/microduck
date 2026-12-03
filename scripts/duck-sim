@@ -766,6 +766,15 @@ start_body() {
     if [ -n "$CAMERAS" ]; then
         body_args="$body_args --cameras $CAMERAS --frame-port $FRAME_PORT --camera-fps 30"
     fi
+    # **A recording of where everything was, for rendering the run afterwards.** `--record` writes
+    # the world's qpos once per control tick; drawing frames here would cost the real time the
+    # daemons need. Refused with a space in it: it is word-split into body_args like every other.
+    if [ -n "${DUCK_SIM_RECORD:-}" ]; then
+        case "$DUCK_SIM_RECORD" in
+            *[[:space:]]*) die "DUCK_SIM_RECORD has a space in it ($DUCK_SIM_RECORD); use a path without one." ;;
+        esac
+        body_args="$body_args --record $DUCK_SIM_RECORD"
+    fi
     # shellcheck disable=SC2086
     $SETSID nohup "$PY_BIN" -m mjlab_microduck.sim.body_server \
         --port "$PORT" --ducks "$DUCKS" --keyframe "${DUCK_SIM_KEYFRAME:-$DEFAULT_KEYFRAME}" $HEADLESS $scene_arg \
